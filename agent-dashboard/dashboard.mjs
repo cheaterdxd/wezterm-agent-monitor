@@ -69,6 +69,8 @@ let snapshot = { updatedAt: 0, tabs: [] };
 let sortMode = "urgency"; // "urgency" | "tab"
 let filterMode = "all";   // "all" | "active"
 let selectedIdx = 0;
+let lastFrame = "";
+let watchDebounce = null;
 let watcher = null;
 let timer = null;
 let cleanedUp = false;
@@ -84,14 +86,21 @@ function emitOscUserVar(key, val) {
 function readSnapshot() {
   try {
     const raw = fs.readFileSync(STATE_FILE, "utf8");
+    if (!raw || !raw.trim()) {
+      return;
+    }
     const parsed = JSON.parse(raw);
-    if (parsed && Array.isArray(parsed.tabs)) {
-      snapshot = parsed;
-    } else {
+    if (parsed && typeof parsed === "object") {
+      snapshot = {
+        updatedAt: Number(parsed.updatedAt) || 0,
+        tabs: Array.isArray(parsed.tabs) ? parsed.tabs : [],
+      };
+    }
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
       snapshot = { updatedAt: 0, tabs: [] };
     }
-  } catch {
-    snapshot = { updatedAt: 0, tabs: [] };
+    // Preserve previous snapshot on transient read/JSON parse error during write
   }
 }
 
@@ -117,6 +126,39 @@ function truncateText(text, maxLen) {
 function padRight(text, width) {
   const s = truncateText(text, width);
   return s + " ".repeat(Math.max(0, width - s.length));
+}
+
+function clipAnsi(str, maxCols) {
+  if (maxCols <= 0) return "";
+  const re = /\x1b\[[0-9;?]*[A-Za-z]/g;
+  let out = "";
+  let vis = 0;
+  let lastIdx = 0;
+  let m;
+
+  const appendPlain = (seg) => {
+    for (const ch of seg) {
+      if (vis >= maxCols) return false;
+      out += ch;
+      vis += 1;
+    }
+    return true;
+  };
+
+  while ((m = re.exec(str)) !== null) {
+    if (m.index > lastIdx) {
+      if (!appendPlain(str.slice(lastIdx, m.index))) {
+        return out;
+      }
+    }
+    out += m[0];
+    lastIdx = m.index + m[0].length;
+  }
+
+  if (lastIdx < str.length) {
+    appendPlain(str.slice(lastIdx));
+  }
+  return out;
 }
 
 function getVisibleTabs() {
@@ -182,13 +224,15 @@ function render() {
     `${counts.done > 0 ? `${C.fgViolet}${BOLD}✓ ${counts.done}${RESET}` : `${C.fgDim}✓ 0${RESET}`} ` +
     `${C.fgDim}○ ${counts.idle}${RESET}`;
 
+  const safeCols = Math.max(1, cols - 1);
+
   if (cols < 62) {
     lines.push(`${titleBadge} ${modeHint}`);
     lines.push(`${countLine}`);
   } else {
     lines.push(`${titleBadge}  ${countLine}   ${modeHint}`);
   }
-  lines.push(`${C.fgBorder}${"─".repeat(cols)}${RESET}`);
+  lines.push(`${C.fgBorder}${"─".repeat(safeCols)}${RESET}`);
 
   const footerRows = 2;
   const headerRows = lines.length;
@@ -262,21 +306,34 @@ function render() {
   while (lines.length < rows - footerRows) {
     lines.push("");
   }
+  if (lines.length > rows - footerRows) {
+    lines.length = Math.max(0, rows - footerRows);
+  }
 
-  lines.push(`${C.fgBorder}${"─".repeat(cols)}${RESET}`);
+  lines.push(`${C.fgBorder}${"─".repeat(safeCols)}${RESET}`);
   const footer =
     cols < 62
       ? `${C.fgTeal}Enter/1-9${RESET}${C.fgDim}:Jump ${C.fgTeal}j/k${RESET}${C.fgDim}:Sel ${C.fgTeal}s${RESET}${C.fgDim}:Sort ${C.fgTeal}f${RESET}${C.fgDim}:Flt ${C.fgTeal}q${RESET}${C.fgDim}:Quit${RESET}`
       : `${C.fgTeal}1-9 / Enter${RESET}${C.fgDim}: Chuyển tới tab   ${C.fgTeal}↑↓ / j k${RESET}${C.fgDim}: Chọn   ${C.fgTeal}s${RESET}${C.fgDim}: Sắp xếp   ${C.fgTeal}f${RESET}${C.fgDim}: Lọc active   ${C.fgTeal}q${RESET}${C.fgDim}: Thoát${RESET}`;
   lines.push(footer);
 
+  const finalLines = lines.slice(0, rows);
+
   if (ONCE_MODE) {
-    process.stdout.write(lines.join("\n") + "\n");
+    const out = finalLines.map((l) => `${clipAnsi(l, safeCols)}${RESET}`).join("\n");
+    process.stdout.write(out + "\n");
     return;
   }
 
-  const out = lines.map((l) => `${l}\x1b[K`).join("\r\n");
-  process.stdout.write(`\x1b[H${out}\x1b[J`);
+  const body = finalLines
+    .map((line, i) => `\x1b[${i + 1};1H${clipAnsi(line, safeCols)}${RESET}\x1b[K`)
+    .join("");
+  const frame = `\x1b[?2026h${body}\x1b[?2026l`;
+  if (frame === lastFrame) {
+    return;
+  }
+  lastFrame = frame;
+  process.stdout.write(frame);
 }
 
 function activateTab(tab) {
@@ -301,6 +358,7 @@ function cleanup() {
   if (cleanedUp) return;
   cleanedUp = true;
   if (timer) clearInterval(timer);
+  if (watchDebounce) clearTimeout(watchDebounce);
   if (watcher) watcher.close();
   if (process.stdin.isTTY) {
     try {
@@ -392,15 +450,21 @@ try {
   fs.mkdirSync(STATE_DIR, { recursive: true });
   watcher = fs.watch(STATE_DIR, (_eventType, filename) => {
     if (!filename || filename === "wezterm-agent-dashboard.json") {
-      readSnapshot();
-      render();
+      if (watchDebounce) clearTimeout(watchDebounce);
+      watchDebounce = setTimeout(() => {
+        readSnapshot();
+        render();
+      }, 80);
     }
   });
 } catch {
   // Fallback purely to 1s polling if fs.watch fails
 }
 
-process.stdout.on("resize", render);
+process.stdout.on("resize", () => {
+  lastFrame = "";
+  render();
+});
 process.on("SIGINT", () => {
   cleanup();
   process.exit(0);
