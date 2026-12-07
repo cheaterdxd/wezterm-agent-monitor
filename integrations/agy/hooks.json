@@ -1,0 +1,50 @@
+{
+  "wezterm-agent-status": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./wezterm-agy-hook.ps1 idle",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./wezterm-agy-hook.ps1 running",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./wezterm-agy-hook.ps1 waiting",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "ask_question",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./wezterm-agy-hook.ps1 running",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./wezterm-agy-hook.ps1 done",
+        "timeout": 5
+      }
+    ]
+  }
+}
