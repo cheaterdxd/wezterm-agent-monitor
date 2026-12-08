@@ -856,8 +856,9 @@ end)
 -- TAB FORMATTING (Tô màu & Prefix tự động cho tab Agent)
 -- ============================================================
 
-wezterm.on('format-tab-title', function(tab, _tabs, panes, _config, hover, max_width)
-  local pane_list = (panes and #panes > 0) and panes or { tab.active_pane }
+wezterm.on('format-tab-title', function(tab, _tabs, _panes, _config, hover, max_width)
+  -- The event's panes argument belongs to the active tab, not necessarily this tab.
+  local pane_list = (tab.panes and #tab.panes > 0) and tab.panes or { tab.active_pane }
   local eval = evaluate_tab_agent(tab.tab_id, pane_list, false)
 
   local raw_title = ''
